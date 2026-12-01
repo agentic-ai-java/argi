@@ -82,7 +82,7 @@
         <maven-javadoc-plugin.version>3.12.0</maven-javadoc-plugin.version>
         <maven-source-plugin.version>3.4.0</maven-source-plugin.version>
         <jacoco-maven-plugin.version>0.8.16</jacoco-maven-plugin.version>
-        <flatten-maven-plugin.version>1.9.0</flatten-maven-plugin.version>
+        <flatten-maven-plugin.version>1.10.0</flatten-maven-plugin.version>
         <maven-deploy-plugin.version>3.1.4</maven-deploy-plugin.version>
         <asciidoctor-maven-plugin.version>2.2.3</asciidoctor-maven-plugin.version>
         <maven-assembly-plugin.version>3.7.0</maven-assembly-plugin.version>
@@ -306,6 +306,10 @@
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>flatten-maven-plugin</artifactId>
                 <version>${flatten-maven-plugin.version}</version>
+                <configuration>
+                    <!-- Keep source-relative build paths and release artifact discovery stable. -->
+                    <outputDirectory>${project.basedir}</outputDirectory>
+                </configuration>
                 <executions>
                     <execution>
                         <id>flatten</id>
@@ -573,6 +577,7 @@
                             <execution>
                                 <id>flatten</id>
                                 <configuration combine.self="override">
+                                    <outputDirectory>${project.basedir}</outputDirectory>
                                     <updatePomFile>true</updatePomFile>
                                     <flattenMode>resolveCiFriendliesOnly</flattenMode>
                                 </configuration>
