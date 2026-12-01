@@ -577,6 +577,7 @@
                             <execution>
                                 <id>flatten</id>
                                 <configuration combine.self="override">
+                                    <outputDirectory>${project.basedir}</outputDirectory>
                                     <updatePomFile>true</updatePomFile>
                                     <flattenMode>resolveCiFriendliesOnly</flattenMode>
                                 </configuration>

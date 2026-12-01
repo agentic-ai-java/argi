@@ -660,6 +660,7 @@
                                 </goals>
                                 <phase>process-resources</phase>
                                 <configuration combine.self="override">
+                                    <outputDirectory>${project.basedir}</outputDirectory>
                                     <updatePomFile>true</updatePomFile>
                                     <flattenMode>resolveCiFriendliesOnly</flattenMode>
                                 </configuration>
