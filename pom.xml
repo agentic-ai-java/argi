@@ -101,7 +101,7 @@
 
         <!-- Adapter versions -->
         <langchain4j.version>1.24.1</langchain4j.version>
-        <google-adk.version>1.14.0</google-adk.version>
+        <google-adk.version>1.15.0</google-adk.version>
 
         <!-- Keep security patch families aligned with the published ARGI BOM. -->
         <jackson-2-bom.version>2.23.0</jackson-2-bom.version>
@@ -121,7 +121,7 @@
 
         <ojdbc-provider-oson.version>1.1.0</ojdbc-provider-oson.version>
 
-        <mcp.sdk.version>2.1.0</mcp.sdk.version>
+        <mcp.sdk.version>2.2.0</mcp.sdk.version>
         <a2a-sdk.version>0.3.4</a2a-sdk.version>
 
         <!-- JSpecify Version -->
