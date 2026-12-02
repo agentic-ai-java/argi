@@ -18,6 +18,7 @@ package io.github.agentic.ai.agent.orchestration.tools.task;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BiConsumer;
 
 /**
  * Manages the execution of a background task using CompletableFuture.
@@ -138,6 +139,15 @@ public class BackgroundTask {
 	 */
 	public boolean cancel(boolean mayInterruptIfRunning) {
 		return this.future.cancel(mayInterruptIfRunning);
+	}
+
+	/**
+	 * Run an action when the task terminates for any reason, including cancellation
+	 * before execution has started.
+	 * @param action the action to run with the result or the terminal failure
+	 */
+	public void whenComplete(BiConsumer<? super String, ? super Throwable> action) {
+		this.future.whenComplete(action);
 	}
 
 	/**

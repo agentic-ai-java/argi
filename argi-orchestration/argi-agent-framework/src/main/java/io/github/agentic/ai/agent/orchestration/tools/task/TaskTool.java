@@ -104,6 +104,13 @@ public class TaskTool implements BiFunction<TaskTool.Request, ToolContext, Strin
 		this.agentTracer = agentTracer;
 		this.traceCorrelation = agentTracer != null && traceCorrelation == null ? new TaskTraceCorrelation()
 				: traceCorrelation;
+		// A store created here is private to this tool, so no lifecycle cleanup is
+		// needed for it. Only a caller-supplied shared store has receive-site readers;
+		// registering the store instance lets a repository deduplicate repeated tool
+		// builds onto a single listener (#370 review).
+		if (traceCorrelation != null) {
+			this.taskRepository.addLifecycleListener(traceCorrelation);
+		}
 	}
 
 	@Override
@@ -141,7 +148,24 @@ public class TaskTool implements BiFunction<TaskTool.Request, ToolContext, Strin
 			if (this.traceCorrelation != null && taskContext != null) {
 				this.traceCorrelation.record(taskId, taskContext);
 			}
-			this.taskRepository.putTask(taskId, () -> executeSubAgent(subAgent, prompt, parentConfig, taskContext));
+			try {
+				BackgroundTask task = this.taskRepository.putTask(taskId,
+						() -> executeSubAgent(subAgent, prompt, parentConfig, taskContext));
+				if (this.traceCorrelation != null) {
+					// The terminal callback also covers a task cancelled while it is
+					// still queued: its supplier never runs, so a supplier-side
+					// callback would leave the entry active forever. Completion starts
+					// the pollable-result window measured from completion (#370 review).
+					task.whenComplete((result, error) -> this.traceCorrelation.refresh(taskId));
+				}
+			}
+			catch (RuntimeException e) {
+				// A rejected submission must not leave a stranded correlation record.
+				if (this.traceCorrelation != null) {
+					this.traceCorrelation.forget(taskId);
+				}
+				throw e;
+			}
 			return String.format(
 					"task_id: %s%n%nBackground task started. Use TaskOutput tool with task_id='%s' to retrieve results.",
 					taskId, taskId);
