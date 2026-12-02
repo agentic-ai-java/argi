@@ -16,9 +16,10 @@
 #
 
 # Cross-repository compatibility gate (issue #229): install the candidate Core into
-# an isolated Maven repository, then build the Extensions repository against it with
-# the candidate version bound explicitly, proving the candidate artifacts were
-# actually resolved instead of silently falling back to the Extensions default.
+# an isolated Maven repository, install the Extensions repository against it with the
+# candidate version bound explicitly, then resolve the Extensions dependency graph and
+# require every Core artifact in it to carry the candidate version. Mixed Core
+# versions and a silent fallback to the Extensions default both fail the gate.
 #
 # Rebuilt for #229 after the legacy gate was removed in b51312054 ("remove legacy
 # gates"): the legacy version never passed -Dargi.version, so Extensions kept
@@ -60,24 +61,62 @@ candidate_version_from_output() {
 	printf '%s' "${version}"
 }
 
-# Verify that a dependency:list output actually contains candidate coordinates:
-# every resolved argi artifact must carry the candidate version. Prints the matched
+# Verify that every resolved Core artifact carries the candidate version:
+# Extensions also depends on Core, and its own reactor modules share the same
+# groupId while carrying the Extensions revision, so the artifactIds installed by
+# the candidate Core build (`core_artifacts_file`) are what distinguishes Core
+# artifacts from Extensions' own modules. A single matching artifact is not
+# enough: every Core artifact that resolves at any other version rejects the
+# gate, so a mixed Core version set can never pass. Prints the matched
 # coordinates so the run log proves the candidate artifacts were used.
 verify_candidate_coordinates() {
 	local list_file="$1"
 	local candidate_version="$2"
+	local core_artifacts_file="$3"
 	if [[ ! -f "${list_file}" ]]; then
 		echo "VERIFY-FAIL: dependency list file is missing: ${list_file}" >&2
 		return 1
 	fi
-	local matched
-	matched="$(grep -E "${GROUP_ID}:argi-.*:${candidate_version//./\\.}(:|$)" "${list_file}" | wc -l || true)"
-	if [[ "${matched}" -eq 0 ]]; then
-		echo "VERIFY-FAIL: no ${GROUP_ID}:argi-*:${candidate_version} artifact was resolved; the build silently fell back to ${EXTENSIONS_DEFAULT_VERSION_NOTE}" >&2
+	if [[ ! -s "${core_artifacts_file}" ]]; then
+		echo "VERIFY-FAIL: candidate Core artifact list is missing or empty: ${core_artifacts_file}" >&2
 		return 1
 	fi
-	echo "COORDINATES-OK: ${matched} artifacts resolved at ${GROUP_ID}:argi-*:${candidate_version}"
-	grep -E "${GROUP_ID}:argi-.*:${candidate_version//./\\.}(:|$)" "${list_file}" | sed 's/^/COORDINATE: /'
+	local matched=0
+	local mismatched=0
+	local line artifact version
+	local -a fields
+	while IFS= read -r line; do
+		line="${line%$'\r'}"
+		line="${line#"${line%%[![:space:]]*}"}"
+		[[ "${line}" == "${GROUP_ID}:"* ]] || continue
+		IFS=':' read -r -a fields <<< "${line}"
+		[[ "${#fields[@]}" -ge 4 ]] || continue
+		artifact="${fields[1]}"
+		grep -qxF -e "${artifact}" "${core_artifacts_file}" || continue
+		# dependency:list writes g:a:type[:classifier]:version (optionally followed
+		# by a scope), so the version is anchored from the right.
+		version="${fields[$((${#fields[@]} - 1))]}"
+		case "${version}" in
+			compile | runtime | test | provided | system)
+				version="${fields[$((${#fields[@]} - 2))]}"
+				;;
+		esac
+		if [[ "${version}" == "${candidate_version}" ]]; then
+			matched=$((matched + 1))
+			printf 'COORDINATE: %s\n' "${line}"
+		else
+			echo "VERIFY-FAIL: Core artifact ${artifact} resolved at version ${version} instead of the candidate ${candidate_version}; mixed Core versions are not allowed" >&2
+			mismatched=$((mismatched + 1))
+		fi
+	done < "${list_file}"
+	if [[ "${mismatched}" -gt 0 ]]; then
+		return 1
+	fi
+	if [[ "${matched}" -eq 0 ]]; then
+		echo "VERIFY-FAIL: no ${GROUP_ID}:argi-*:${candidate_version} Core artifact was resolved; the build silently fell back to ${EXTENSIONS_DEFAULT_VERSION_NOTE}" >&2
+		return 1
+	fi
+	echo "COORDINATES-OK: ${matched} Core artifact coordinates resolved at ${GROUP_ID}:argi-*:${candidate_version}"
 	return 0
 }
 
@@ -130,8 +169,9 @@ self_test() {
 		"${GROUP_ID}:argi-agent-api:jar:2.1.0-RC2-SNAPSHOT:compile" \
 		"${GROUP_ID}:argi-bom:jar:2.1.0-RC2-SNAPSHOT:compile" \
 		> "${tmp}/list-ok"
-	if verify_candidate_coordinates "${tmp}/list-ok" "2.1.0-RC2-SNAPSHOT" > "${tmp}/verify-ok.out" 2>&1; then
-		if grep -q "COORDINATES-OK: 2 artifacts" "${tmp}/verify-ok.out" \
+	printf '%s\n' argi-agent-api argi-bom > "${tmp}/core-artifacts-ok"
+	if verify_candidate_coordinates "${tmp}/list-ok" "2.1.0-RC2-SNAPSHOT" "${tmp}/core-artifacts-ok" > "${tmp}/verify-ok.out" 2>&1; then
+		if grep -q "COORDINATES-OK: 2 Core artifact coordinates" "${tmp}/verify-ok.out" \
 			&& grep -q "COORDINATE: ${GROUP_ID}:argi-agent-api:jar:2.1.0-RC2-SNAPSHOT" "${tmp}/verify-ok.out"; then
 			echo "SELF-TEST 3 OK: candidate coordinates verified and printed as evidence"
 		else
@@ -143,10 +183,11 @@ self_test() {
 		failures=$((failures + 1))
 	fi
 
-	# 4. Default version not resolvable / an explicitly wrong version selected: the
-	#    coordinate check must fail instead of silently continuing.
-	printf '%s\n' "${GROUP_ID}:argi-agent-api:jar:2.1.0-RC1:compile" > "${tmp}/list-old"
-	if verify_candidate_coordinates "${tmp}/list-old" "2.1.0-RC2-SNAPSHOT" > "${tmp}/verify-fallback.out" 2>&1; then
+	# 4. No Core artifact at all: a list that only carries non-Core artifacts proves
+	#    the build silently fell back to the Extensions default and must fail.
+	printf '%s\n' "${GROUP_ID}:argi-document-model:jar:3.0.0:compile" > "${tmp}/list-default"
+	if verify_candidate_coordinates "${tmp}/list-default" "2.1.0-RC2-SNAPSHOT" "${tmp}/core-artifacts-ok" \
+		> "${tmp}/verify-fallback.out" 2>&1; then
 		echo "SELF-TEST 4 FAIL: a non-candidate dependency list must fail the gate" >&2
 		failures=$((failures + 1))
 	elif grep -q "silently fell back" "${tmp}/verify-fallback.out"; then
@@ -156,13 +197,46 @@ self_test() {
 		failures=$((failures + 1))
 	fi
 
+	# 5. One candidate artifact must not let a mixed Core version set pass. The second
+	#    line uses the classifier form written by dependency:list (no scope suffix).
+	printf '%s\n' \
+		"${GROUP_ID}:argi-agent-api:jar:2.1.0-RC2-SNAPSHOT:compile" \
+		"${GROUP_ID}:argi-graph-core:jar:tests:2.1.0-RC1" \
+		> "${tmp}/list-mixed"
+	printf '%s\n' argi-agent-api argi-graph-core > "${tmp}/core-artifacts-mixed"
+	if verify_candidate_coordinates "${tmp}/list-mixed" "2.1.0-RC2-SNAPSHOT" "${tmp}/core-artifacts-mixed" \
+		> "${tmp}/verify-mixed.out" 2>&1; then
+		echo "SELF-TEST 5 FAIL: one matching artifact must not hide a mixed Core version set" >&2
+		failures=$((failures + 1))
+	elif grep -q "Core artifact argi-graph-core resolved at version 2.1.0-RC1" "${tmp}/verify-mixed.out"; then
+		echo "SELF-TEST 5 OK: every Core artifact must carry the candidate version"
+	else
+		echo "SELF-TEST 5 FAIL: rejection must name the offending Core artifact and version" >&2
+		failures=$((failures + 1))
+	fi
+
+	# 6. Extensions' own reactor modules share the groupId but keep the Extensions
+	#    revision: they are not Core artifacts and must not fail the gate.
+	printf '%s\n' \
+		"${GROUP_ID}:argi-document-model:jar:3.0.0:compile" \
+		"${GROUP_ID}:argi-agent-api:jar:2.1.0-RC2-SNAPSHOT:compile" \
+		> "${tmp}/list-extensions-own"
+	if verify_candidate_coordinates "${tmp}/list-extensions-own" "2.1.0-RC2-SNAPSHOT" "${tmp}/core-artifacts-ok" \
+		> "${tmp}/verify-extensions-own.out" 2>&1 \
+		&& grep -q "COORDINATES-OK: 1 Core artifact coordinates" "${tmp}/verify-extensions-own.out"; then
+		echo "SELF-TEST 6 OK: Extensions' own artifacts at another version are ignored"
+	else
+		echo "SELF-TEST 6 FAIL: Extensions' own artifacts must not be mistaken for Core" >&2
+		failures=$((failures + 1))
+	fi
+
 	if [[ "${failures}" -ne 0 ]]; then
 		echo "SELF-TEST FAILED: ${failures} scenario(s)" >&2
 		return 1
 	fi
 	trap - EXIT
 	rm -rf "${tmp}"
-	echo "SELF-TEST PASSED: 4 scenarios"
+	echo "SELF-TEST PASSED: 6 scenarios"
 	return 0
 }
 
@@ -242,13 +316,34 @@ main() {
 		./mvnw -B -Dmaven.repo.local="${maven_repo}" clean install
 	)
 
+	# Snapshot the artifactIds installed by the candidate Core build before the
+	# Extensions build adds its own modules under the same groupId: this is the
+	# definition of "Core artifact" used by the coordinate verification.
+	local core_artifacts_file="${maven_repo}/candidate-core-artifacts.txt"
+	local core_group_path="${maven_repo}/io/github/agentic-ai-java"
+	if [[ ! -d "${core_group_path}" ]]; then
+		echo "VERIFY-FAIL: candidate Core installed no artifacts under ${GROUP_ID}" >&2
+		exit 3
+	fi
+	find "${core_group_path}" -mindepth 1 -maxdepth 1 -type d | sed 's#.*/##' | sort > "${core_artifacts_file}"
+
 	local extensions_maven="${extensions_dir}/mvnw"
 	if [[ ! -x "${extensions_maven}" ]]; then
 		extensions_maven="${MAVEN_CMD:-mvn}"
 	fi
 
+	echo "Installing Extensions from ${extensions_dir} against candidate Core ${candidate_version}"
+	(
+		cd "${extensions_dir}"
+		# The dependency:list run below resolves sibling reactor modules from the
+		# isolated repository, so they must be installed first. Tests run only after
+		# the coordinate proof below.
+		"${extensions_maven}" -B -f pom.xml -Dmaven.repo.local="${maven_repo}" \
+			-Dargi.version="${candidate_version}" -DskipTests=true clean install
+	)
+
 	local list_file="${maven_repo}/candidate-dependency-list.txt"
-	echo "Resolving Extensions dependencies bound to ${GROUP_ID}:argi-*:${candidate_version}"
+	echo "Resolving the Extensions dependency graph bound to ${GROUP_ID}:argi-*:${candidate_version}"
 	(
 		cd "${extensions_dir}"
 		# appendOutput=true is mandatory in a multi-module reactor: the default writes
@@ -257,7 +352,7 @@ main() {
 		"${extensions_maven}" -B -f pom.xml -Dmaven.repo.local="${maven_repo}" -Dargi.version="${candidate_version}" \
 			dependency:list -DoutputFile="${list_file}" -DappendOutput=true -DincludeScope=test
 	)
-	if ! verify_candidate_coordinates "${list_file}" "${candidate_version}"; then
+	if ! verify_candidate_coordinates "${list_file}" "${candidate_version}" "${core_artifacts_file}"; then
 		exit 3
 	fi
 
@@ -265,7 +360,7 @@ main() {
 	(
 		cd "${extensions_dir}"
 		"${extensions_maven}" -B -f pom.xml -Dmaven.repo.local="${maven_repo}" \
-			-Dargi.version="${candidate_version}" clean test
+			-Dargi.version="${candidate_version}" test
 	)
 	echo "Compatibility gate passed: Extensions ran against candidate Core ${candidate_version}"
 }
