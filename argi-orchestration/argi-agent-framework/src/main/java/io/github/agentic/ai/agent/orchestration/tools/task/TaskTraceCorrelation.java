@@ -46,9 +46,10 @@ import org.springframework.util.Assert;
  * entries nobody polls for. Repository remove, clear and shutdown report through
  * {@link TaskRepository#addLifecycleListener}, so a shared store converges without waiting
  * for another poll; the retention window then only has to cover results that leave the
- * repository through internal expiry.
+ * repository through internal expiry. The store is itself the listener, so registering
+ * the same shared store from several tool builds adds one registration only.
  */
-public final class TaskTraceCorrelation {
+public final class TaskTraceCorrelation implements TaskRepository.TaskLifecycleListener {
 
 	private final Map<String, StampedContext> contextsByTaskId = new ConcurrentHashMap<>();
 
@@ -154,9 +155,19 @@ public final class TaskTraceCorrelation {
 
 	/**
 	 * Drop the correlation facts of tasks that the repository reports as removed, cleared,
-	 * expired or shut down. Registered as a {@link TaskRepository.TaskLifecycleListener}
-	 * by both task tools, so cleanup no longer waits for the next poll or submission.
+	 * expired or shut down. The store is registered as a
+	 * {@link TaskRepository.TaskLifecycleListener} by both task tools, so cleanup no longer
+	 * waits for the next poll or submission.
 	 * @param taskIds the identifiers that are no longer retrievable
+	 */
+	@Override
+	public void onTasksRemoved(Collection<String> taskIds) {
+		forgetAll(taskIds);
+	}
+
+	/**
+	 * Drop the correlation facts of the given tasks.
+	 * @param taskIds the identifiers that must no longer keep their links
 	 */
 	public void forgetAll(Collection<String> taskIds) {
 		if (taskIds == null || taskIds.isEmpty()) {

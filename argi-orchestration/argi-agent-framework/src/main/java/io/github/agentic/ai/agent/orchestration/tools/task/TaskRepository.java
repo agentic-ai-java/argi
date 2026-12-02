@@ -77,7 +77,9 @@ public interface TaskRepository {
 	 * Register a listener notified when tasks leave the repository, so resources keyed by
 	 * task id (for example trace correlations) converge without waiting for another poll.
 	 * The default implementation ignores the listener; repositories that drop tasks
-	 * outside the caller's polling path should override it.
+	 * outside the caller's polling path should override it. The built-in repositories
+	 * ignore a repeated registration of the same listener instance, so several tool builds
+	 * sharing one correlation store register it only once.
 	 * @param listener the listener to notify, never null
 	 */
 	default void addLifecycleListener(TaskLifecycleListener listener) {

@@ -22,8 +22,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -411,6 +414,57 @@ class TaskToolTraceCorrelationTests {
 		assertThat(correlation.retainedCount())
 			.as("a task removed from the repository must not keep a stranded correlation")
 			.isZero();
+	}
+
+	@Test
+	@DisplayName("cancelling a queued task starts its retention window")
+	void cancellingAQueuedTaskStartsTheRetentionWindow() throws Exception {
+		MutableClock clock = new MutableClock(Instant.parse("2026-11-22T12:00:00Z"));
+		CountDownLatch blockerStarted = new CountDownLatch(1);
+		CountDownLatch releaseBlocker = new CountDownLatch(1);
+		ExecutorService singleWorker = Executors.newSingleThreadExecutor();
+		try {
+			DefaultTaskRepository repository = new DefaultTaskRepository(singleWorker);
+			AgentTracer tracer = enabledTracer();
+			TaskTraceCorrelation correlation = new TaskTraceCorrelation(clock, Duration.ofMinutes(30));
+			ReactAgent child = subAgent("child_agent", new FixedResponseChatModel("never runs"), null);
+			TaskTool tool = new TaskTool(Map.of("child_agent", child), repository, tracer, correlation);
+
+			// Occupy the only worker so the delegated task stays queued and its
+			// supplier never runs.
+			repository.putTask("blocker", () -> {
+				blockerStarted.countDown();
+				try {
+					releaseBlocker.await(5, TimeUnit.SECONDS);
+				}
+				catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+				return "blocked";
+			});
+			assertThat(blockerStarted.await(5, TimeUnit.SECONDS)).isTrue();
+
+			String launchResult = tool.apply(new TaskTool.Request("desc", "prompt", "child_agent", true),
+					toolContext(parentConfig()));
+			Matcher matcher = Pattern.compile("task_id: (task_[a-f0-9\\-]+)").matcher(launchResult);
+			assertThat(matcher.find()).isTrue();
+			String taskId = matcher.group(1);
+
+			BackgroundTask queued = repository.getTask(taskId);
+			assertThat(queued).isNotNull();
+			assertThat(queued.cancel(false)).isTrue();
+
+			clock.advance(Duration.ofMinutes(31));
+
+			assertThat(correlation.correlation(taskId))
+				.as("a task cancelled before its supplier ran must still expire its entry")
+				.isEmpty();
+			assertThat(correlation.retainedCount()).isZero();
+		}
+		finally {
+			releaseBlocker.countDown();
+			singleWorker.shutdownNow();
+		}
 	}
 
 	static final class RecordingHandler implements ObservationHandler<Observation.Context> {

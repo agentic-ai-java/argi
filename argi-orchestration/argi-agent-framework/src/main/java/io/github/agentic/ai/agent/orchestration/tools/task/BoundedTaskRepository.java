@@ -81,7 +81,7 @@ public final class BoundedTaskRepository implements TaskRepository, AutoCloseabl
 
 	private final LinkedHashMap<String, Task> completed = new LinkedHashMap<>();
 
-	private final List<TaskLifecycleListener> lifecycleListeners = new CopyOnWriteArrayList<>();
+	private final CopyOnWriteArrayList<TaskLifecycleListener> lifecycleListeners = new CopyOnWriteArrayList<>();
 
 	// Execution resources: submission and shutdown are performed outside monitor.
 	private final ExecutorService executor;
@@ -239,7 +239,9 @@ public final class BoundedTaskRepository implements TaskRepository, AutoCloseabl
 
 	@Override
 	public void addLifecycleListener(TaskLifecycleListener listener) {
-		this.lifecycleListeners.add(Objects.requireNonNull(listener, "listener must not be null"));
+		// Re-registering the same listener (a shared correlation store attached by
+		// several tool builds) must not accumulate duplicate callbacks. (#370 review)
+		this.lifecycleListeners.addIfAbsent(Objects.requireNonNull(listener, "listener must not be null"));
 	}
 
 	private void notifyRemoved(Collection<String> taskIds) {

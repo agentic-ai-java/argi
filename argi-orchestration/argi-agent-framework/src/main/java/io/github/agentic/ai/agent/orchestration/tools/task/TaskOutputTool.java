@@ -82,7 +82,9 @@ public class TaskOutputTool implements BiFunction<TaskOutputTool.Request, ToolCo
 		this.agentTracer = agentTracer;
 		this.traceCorrelation = traceCorrelation;
 		if (this.traceCorrelation != null) {
-			this.taskRepository.addLifecycleListener(this.traceCorrelation::forgetAll);
+			// Register the store instance itself so repeated tool builds against one
+			// repository deduplicate onto a single listener (#370 review).
+			this.taskRepository.addLifecycleListener(this.traceCorrelation);
 		}
 	}
 
@@ -101,10 +103,12 @@ public class TaskOutputTool implements BiFunction<TaskOutputTool.Request, ToolCo
 		BackgroundTask bgTask = this.taskRepository.getTask(request.taskId(), callerTenantId);
 
 		if (bgTask == null) {
-			// The task was removed, cleared or expired in the repository: release the
-			// correlation so an idle shared store converges without new submissions
-			// (#370 review gap 2).
-			if (this.traceCorrelation != null) {
+			// The task is gone from the repository (removed, cleared or expired):
+			// release the correlation so an idle shared store converges without new
+			// submissions (#370 review gap 2). Only a truly absent task proves that: a
+			// tenant-filtered miss hides another tenant's task, whose correlation must
+			// survive this caller's poll (#370 review).
+			if (this.traceCorrelation != null && this.taskRepository.getTask(request.taskId()) == null) {
 				this.traceCorrelation.forget(request.taskId());
 			}
 			return "Error: No background task found with ID: " + request.taskId();

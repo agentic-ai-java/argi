@@ -15,13 +15,22 @@
  */
 package io.github.agentic.ai.agent.orchestration.tools.task;
 
+import java.lang.reflect.Field;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.Map;
 
 import io.github.agentic.ai.agent.orchestration.ReactAgent;
+import io.github.agentic.ai.api.tool.ToolContext;
+import io.github.agentic.ai.runtime.execution.PrincipalReference;
+import io.github.agentic.ai.runtime.execution.TenantReference;
+import io.github.agentic.ai.runtime.execution.TrustedExecutionContext;
+import io.github.agentic.ai.workflow.graph.RunnableConfig;
 import io.github.agentic.ai.workflow.graph.observation.trace.AgentTraceContext;
+import io.github.agentic.ai.workflow.graph.observation.trace.AgentTracer;
 import org.junit.jupiter.api.Test;
 
+import static io.github.agentic.ai.agent.orchestration.tools.ToolContextConstants.AGENT_CONFIG_CONTEXT_KEY;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
@@ -110,6 +119,75 @@ class TaskTraceCorrelationRepositoryLifecycleTest {
 		finally {
 			repository.close();
 		}
+	}
+
+	@Test
+	void aTenantFilteredMissKeepsTheOwnersCorrelation() {
+		DefaultTaskRepository repository = new DefaultTaskRepository();
+		TaskOutputTool output = new TaskOutputTool(repository, null, correlation);
+		repository.putTask("task-1", () -> "done", "tenant-b");
+		correlation.record("task-1", context("task-1"));
+
+		String result = output.apply(new TaskOutputTool.Request("task-1", false, 1L), callerContext("tenant-a"));
+
+		assertThat(result).contains("No background task found");
+		assertThat(correlation.correlation("task-1"))
+			.as("a tenant-filtered miss must not release another tenant's correlation")
+			.isPresent();
+	}
+
+	@Test
+	void repeatedToolBuildsShareOneLifecycleRegistration() throws Exception {
+		DefaultTaskRepository repository = new DefaultTaskRepository();
+		TaskTraceCorrelation shared = TaskTraceCorrelation.empty();
+		new TaskTool(Map.of("child_agent", mock(ReactAgent.class)), repository, null, shared);
+		new TaskOutputTool(repository, null, shared);
+		new TaskTool(Map.of("child_agent", mock(ReactAgent.class)), repository, null, shared);
+		new TaskOutputTool(repository, null, shared);
+
+		assertThat(listenerCount(DefaultTaskRepository.class, repository))
+			.as("one shared store must register exactly one listener")
+			.isEqualTo(1);
+
+		BoundedTaskRepository bounded = new BoundedTaskRepository(4, 4, 10, Duration.ofMinutes(5));
+		try {
+			new TaskOutputTool(bounded, null, shared);
+			new TaskTool(Map.of("child_agent", mock(ReactAgent.class)), bounded, null, shared);
+			assertThat(listenerCount(BoundedTaskRepository.class, bounded))
+				.as("the bounded repository must deduplicate the same store as well")
+				.isEqualTo(1);
+		}
+		finally {
+			bounded.close();
+		}
+	}
+
+	@Test
+	void aToolPrivateStoreRegistersNoListener() throws Exception {
+		DefaultTaskRepository repository = new DefaultTaskRepository();
+		new TaskTool(Map.of("child_agent", mock(ReactAgent.class)), repository, mock(AgentTracer.class), null);
+
+		assertThat(listenerCount(DefaultTaskRepository.class, repository))
+			.as("a store created by the tool itself has no receive-site reader")
+			.isZero();
+	}
+
+	private static int listenerCount(Class<?> repositoryType, Object repository) throws Exception {
+		Field field = repositoryType.getDeclaredField("lifecycleListeners");
+		field.setAccessible(true);
+		return ((Collection<?>) field.get(repository)).size();
+	}
+
+	private static ToolContext callerContext(String tenantId) {
+		RunnableConfig config = RunnableConfig.builder()
+			.trustedExecutionContext(TrustedExecutionContext.builder()
+				.tenant(new TenantReference("example-iam", tenantId))
+				.principal(new PrincipalReference("example-iam", "principal-a"))
+				.runId("run-1")
+				.correlationId("correlation-a")
+				.build())
+			.build();
+		return new ToolContext(Map.of(AGENT_CONFIG_CONTEXT_KEY, config));
 	}
 
 	private AgentTraceContext context(String taskId) {
