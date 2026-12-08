@@ -55,7 +55,7 @@ import org.springframework.util.Assert;
  * Rejection messages are diagnostic text, not reason codes. Once open, duplicate IDs are
  * checked before capacity; closed repositories reject admission first.
  */
-public final class BoundedTaskRepository implements TaskRepository, AutoCloseable {
+public final class BoundedTaskRepository implements TaskRepository {
 
 	// Configuration: immutable after construction.
 	private final int maxConcurrentTasks;
@@ -155,6 +155,16 @@ public final class BoundedTaskRepository implements TaskRepository, AutoCloseabl
 					Math.min(this.retentionNanos, TimeUnit.SECONDS.toNanos(1)));
 			this.cleanupExecutor.scheduleWithFixedDelay(this::cleanUp, interval, interval, TimeUnit.NANOSECONDS);
 		}
+	}
+
+	/**
+	 * Create a fluent builder for configuring a {@link BoundedTaskRepository} with
+	 * explicit concurrency, queue, result retention, and optional caller-owned executor
+	 * settings.
+	 * @return a new builder
+	 */
+	public static Builder builder() {
+		return new Builder();
 	}
 
 	@Override
@@ -476,6 +486,91 @@ public final class BoundedTaskRepository implements TaskRepository, AutoCloseabl
 				}
 				drain();
 			}
+		}
+
+	}
+	/**
+	 * Fluent builder for {@link BoundedTaskRepository}.
+	 * <p>
+	 * All capacity and retention bounds must be configured explicitly before calling
+	 * {@link #build()}. When capacity is exhausted, {@link #putTask} fails fast with
+	 * {@link RejectedExecutionException} without invoking the task supplier.
+	 */
+	public static final class Builder {
+
+		private int maxConcurrentTasks;
+
+		private int queueCapacity;
+
+		private int maxRetainedResults;
+
+		private Duration resultRetention;
+
+		private ExecutorService executor;
+
+		private Builder() {
+		}
+
+		/**
+		 * Set the positive maximum number of concurrently executing tasks.
+		 * @param maxConcurrentTasks positive execution slot limit
+		 * @return this builder
+		 */
+		public Builder maxConcurrentTasks(int maxConcurrentTasks) {
+			this.maxConcurrentTasks = maxConcurrentTasks;
+			return this;
+		}
+
+		/**
+		 * Set the nonnegative maximum number of queued tasks waiting for an execution
+		 * slot; {@code 0} disables queueing.
+		 * @param queueCapacity nonnegative queue capacity
+		 * @return this builder
+		 */
+		public Builder queueCapacity(int queueCapacity) {
+			this.queueCapacity = queueCapacity;
+			return this;
+		}
+
+		/**
+		 * Set the nonnegative maximum number of terminal task results retained in memory.
+		 * @param maxRetainedResults nonnegative maximum retained results
+		 * @return this builder
+		 */
+		public Builder maxRetainedResults(int maxRetainedResults) {
+			this.maxRetainedResults = maxRetainedResults;
+			return this;
+		}
+
+		/**
+		 * Set the positive retention TTL measured from task execution exit.
+		 * @param resultRetention positive retention duration
+		 * @return this builder
+		 */
+		public Builder resultRetention(Duration resultRetention) {
+			this.resultRetention = resultRetention;
+			return this;
+		}
+
+		/**
+		 * Set an optional caller-owned executor service. The repository enforces its own
+		 * concurrency and queue bounds independently and never shuts down this executor.
+		 * @param executor caller-owned executor service
+		 * @return this builder
+		 */
+		public Builder executor(ExecutorService executor) {
+			this.executor = Objects.requireNonNull(executor, "executor must not be null");
+			return this;
+		}
+
+		/**
+		 * Build a new {@link BoundedTaskRepository} with the configured bounds.
+		 * @return a new bounded task repository
+		 */
+		public BoundedTaskRepository build() {
+			boolean ownsExecutor = (this.executor == null);
+			return new BoundedTaskRepository(this.maxConcurrentTasks, this.queueCapacity, this.maxRetainedResults,
+					this.resultRetention, this.executor, ownsExecutor, System::nanoTime, null);
 		}
 
 	}

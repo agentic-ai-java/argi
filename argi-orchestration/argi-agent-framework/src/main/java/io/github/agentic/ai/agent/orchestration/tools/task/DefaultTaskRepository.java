@@ -29,8 +29,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 /**
- * Default implementation of TaskRepository using a thread pool for background execution.
- *
+ * Default implementation of {@link TaskRepository} using an unbounded cached thread pool
+ * and an in-memory map without result retention limits.
+ * <p>
+ * Preserved for local development, tests, and backwards-compatible defaults. For
+ * production workloads, prefer {@link BoundedTaskRepository} with explicit concurrency,
+ * queueing, result retention, and rejection bounds.
  */
 public class DefaultTaskRepository implements TaskRepository {
 
@@ -175,6 +179,15 @@ public class DefaultTaskRepository implements TaskRepository {
 				Thread.currentThread().interrupt();
 			}
 		}
+	}
+
+	/**
+	 * Close this repository by shutting down its owned executor service, if any. A
+	 * caller-supplied executor is never shut down.
+	 */
+	@Override
+	public void close() {
+		shutdown();
 	}
 
 }
