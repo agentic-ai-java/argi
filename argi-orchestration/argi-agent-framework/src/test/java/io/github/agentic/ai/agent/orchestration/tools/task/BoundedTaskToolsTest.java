@@ -115,12 +115,19 @@ class BoundedTaskToolsTest {
 
 	@Test
 	void existingConstructorsAndBuildersStillSelectTheLegacyRepository() {
+		ReactAgent agent = mock(ReactAgent.class);
 		DefaultTaskRepository noArgs = new DefaultTaskRepository();
 		DefaultTaskRepository borrowed = new DefaultTaskRepository(mock(ExecutorService.class));
 		DefaultTaskRepository explicitOwnership = new DefaultTaskRepository(mock(ExecutorService.class), false);
-		TaskRepository builderDefault = (TaskRepository) ReflectionTestUtils.getField(TaskToolsBuilder.builder(),
-				"taskRepository");
-		TaskRepository toolDefault = (TaskRepository) ReflectionTestUtils.getField(TaskTool.builder(),
+		TaskToolsBuilder toolsBuilder = TaskToolsBuilder.builder();
+		TaskTool.Builder taskToolBuilder = TaskTool.builder();
+		assertThat(ReflectionTestUtils.getField(toolsBuilder, "taskRepository")).isNull();
+		assertThat(ReflectionTestUtils.getField(taskToolBuilder, "taskRepository")).isNull();
+		TaskToolManager managedDefault = toolsBuilder.subAgent("Explore", agent).buildManaged();
+		Tool builtTaskTool = taskToolBuilder.subAgent("Explore", agent).build();
+		TaskRepository builderDefault = managedDefault.taskRepository();
+		TaskTool underlyingTaskTool = (TaskTool) ReflectionTestUtils.getField(builtTaskTool, "function");
+		TaskRepository toolDefault = (TaskRepository) ReflectionTestUtils.getField(underlyingTaskTool,
 				"taskRepository");
 		try {
 			for (TaskRepository repository : List.of(noArgs, builderDefault, toolDefault)) {
@@ -135,11 +142,11 @@ class BoundedTaskToolsTest {
 			assertThat(ReflectionTestUtils.getField(explicitOwnership, "ownsExecutor")).isEqualTo(false);
 		}
 		finally {
-			noArgs.shutdown();
-			borrowed.shutdown();
-			explicitOwnership.shutdown();
-			((DefaultTaskRepository) builderDefault).shutdown();
-			((DefaultTaskRepository) toolDefault).shutdown();
+			noArgs.close();
+			borrowed.close();
+			explicitOwnership.close();
+			managedDefault.close();
+			toolDefault.close();
 		}
 	}
 

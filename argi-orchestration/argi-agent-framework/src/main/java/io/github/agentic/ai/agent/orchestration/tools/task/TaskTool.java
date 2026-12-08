@@ -252,7 +252,7 @@ public class TaskTool implements BiFunction<TaskTool.Request, ToolContext, Strin
 
 		private final Map<String, ReactAgent> subAgents = new HashMap<>();
 
-		private TaskRepository taskRepository = new DefaultTaskRepository();
+		private TaskRepository taskRepository;
 
 		private AgentTracer agentTracer;
 
@@ -325,7 +325,9 @@ public class TaskTool implements BiFunction<TaskTool.Request, ToolContext, Strin
 				desc = DEFAULT_DESCRIPTION.formatted(agentList);
 			}
 
-			TaskTool taskTool = new TaskTool(this.subAgents, this.taskRepository, this.agentTracer,
+			TaskRepository resolvedRepository = this.taskRepository != null ? this.taskRepository
+					: new DefaultTaskRepository();
+			TaskTool taskTool = new TaskTool(this.subAgents, resolvedRepository, this.agentTracer,
 					this.traceCorrelation);
 			return TypedTool.builder(this.name, taskTool).description(desc).inputType(Request.class).build();
 		}

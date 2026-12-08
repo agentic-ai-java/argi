@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 import io.github.agentic.ai.agent.orchestration.ReactAgent;
 import io.github.agentic.ai.api.chat.ChatClient;
@@ -43,11 +44,30 @@ import org.springframework.util.StringUtils;
  * </ol>
  *
  * <pre>{@code
- * // Programmatic mode
- * List<Tool> taskTools = TaskToolsBuilder.builder()
- *     .taskRepository(repo)
+ * // Recommended production mode (externally managed / Spring bean BoundedTaskRepository)
+ * try (BoundedTaskRepository repo = BoundedTaskRepository.builder()
+ *     .maxConcurrentTasks(4)
+ *     .queueCapacity(32)
+ *     .maxRetainedResults(200)
+ *     .resultRetention(Duration.ofMinutes(10))
+ *     .build()) {
+ *     List<Tool> taskTools = TaskToolsBuilder.builder()
+ *         .taskRepository(repo)
+ *         .subAgents(Map.of("Explore", exploreAgent))
+ *         .build();
+ * }
+ *
+ * // Recommended standalone mode (builder-owned BoundedTaskRepository with explicit close)
+ * try (TaskToolManager manager = TaskToolsBuilder.builder()
+ *     .boundedTaskRepository(repo -> repo
+ *         .maxConcurrentTasks(4)
+ *         .queueCapacity(32)
+ *         .maxRetainedResults(200)
+ *         .resultRetention(Duration.ofMinutes(10)))
  *     .subAgents(Map.of("Explore", exploreAgent))
- *     .build();
+ *     .buildManaged()) {
+ *     List<Tool> taskTools = manager.tools();
+ * }
  *
  * // File-based mode
  * List<Tool> taskTools = TaskToolsBuilder.builder()
@@ -61,7 +81,9 @@ import org.springframework.util.StringUtils;
  */
 public final class TaskToolsBuilder {
 
-	private TaskRepository taskRepository = new DefaultTaskRepository();
+	private TaskRepository taskRepository;
+
+	private Consumer<BoundedTaskRepository.Builder> boundedTaskRepositoryConfigurer;
 
 	private Map<String, ReactAgent> subAgents;
 
@@ -88,14 +110,44 @@ public final class TaskToolsBuilder {
 	}
 
 	/**
-	 * Set the task repository (required for background execution). Use
+	 * Set the caller-managed task repository (required for background execution). Use
 	 * {@link BoundedTaskRepository} to opt into bounded execution and result retention.
-	 * The caller manages the supplied repository's lifecycle, for example through a
-	 * Spring bean with an explicit destroy method.
+	 * The caller owns the supplied repository's lifecycle (for example through a Spring
+	 * {@code @Bean(destroyMethod = "close")} or {@code try-with-resources});
+	 * {@link TaskToolManager#close()} never closes a caller-supplied repository.
+	 * <p>
+	 * Calling this method overrides any prior {@link #boundedTaskRepository(Consumer)}
+	 * configuration without instantiating that bounded repository.
 	 */
 	public TaskToolsBuilder taskRepository(TaskRepository taskRepository) {
 		Assert.notNull(taskRepository, "taskRepository must not be null");
 		this.taskRepository = taskRepository;
+		this.boundedTaskRepositoryConfigurer = null;
+		return this;
+	}
+
+	/**
+	 * Configure a builder-owned {@link BoundedTaskRepository} with explicit concurrency,
+	 * queue capacity, retained result limit, and TTL bounds. Full capacity rejects new
+	 * background tasks immediately with
+	 * {@link java.util.concurrent.RejectedExecutionException} without invoking the task
+	 * supplier.
+	 * <p>
+	 * The repository is created lazily during {@link #buildManaged()} (or
+	 * {@link #build()}) after validating sub-agents. Prefer {@link #buildManaged()} so
+	 * {@link TaskToolManager#close()} shuts down the builder-owned repository and its
+	 * internal threads while never shutting down any caller-supplied
+	 * {@link java.util.concurrent.ExecutorService}.
+	 * <p>
+	 * Calling this method overrides any prior {@link #taskRepository(TaskRepository)}
+	 * configuration.
+	 * @param configurer customizer for the {@link BoundedTaskRepository.Builder}
+	 * @return this builder
+	 */
+	public TaskToolsBuilder boundedTaskRepository(Consumer<BoundedTaskRepository.Builder> configurer) {
+		Assert.notNull(configurer, "configurer must not be null");
+		this.boundedTaskRepositoryConfigurer = configurer;
+		this.taskRepository = null;
 		return this;
 	}
 
@@ -183,27 +235,77 @@ public final class TaskToolsBuilder {
 
 	/**
 	 * Build both TaskTool and TaskOutputTool as neutral tools.
+	 * <p>
+	 * When neither {@link #taskRepository(TaskRepository)} nor
+	 * {@link #boundedTaskRepository(Consumer)} is configured, a legacy
+	 * {@link DefaultTaskRepository} is created lazily for backwards compatibility. For
+	 * production workloads, either inject an externally managed
+	 * {@link BoundedTaskRepository} via {@link #taskRepository(TaskRepository)} or use
+	 * {@link #boundedTaskRepository(Consumer)} with {@link #buildManaged()}.
 	 */
 	public List<Tool> build() {
-		Assert.notNull(this.taskRepository, "taskRepository must be provided");
+		return buildInternal().tools();
+	}
 
+	/**
+	 * Build both TaskTool and TaskOutputTool wrapped in a {@link TaskToolManager} with
+	 * explicit repository lifecycle ownership.
+	 * <p>
+	 * If a repository was provided via {@link #taskRepository(TaskRepository)},
+	 * {@link TaskToolManager#ownsRepository()} is {@code false} and
+	 * {@link TaskToolManager#close()} leaves that repository open. If the repository is
+	 * created by this builder (via {@link #boundedTaskRepository(Consumer)} or the legacy
+	 * default), {@link TaskToolManager#ownsRepository()} is {@code true} and
+	 * {@link TaskToolManager#close()} closes it cleanly.
+	 * @return a managed handle containing the paired tools and backing repository
+	 */
+	public TaskToolManager buildManaged() {
+		return buildInternal();
+	}
+
+	private TaskToolManager buildInternal() {
 		Map<String, ReactAgent> resolved = resolveSubAgents();
 		Assert.notEmpty(resolved, "At least one sub-agent must be configured (via subAgents or addAgentDirectory)");
 
-		TaskTraceCorrelation traceCorrelation = this.agentTracer != null ? new TaskTraceCorrelation() : null;
-		List<Tool> tools = new ArrayList<>();
-		tools.add(TaskTool.builder()
-			.subAgents(resolved)
-			.taskRepository(this.taskRepository)
-			.agentTracer(this.agentTracer)
-			.traceCorrelation(traceCorrelation)
-			.build());
-		tools.add(TaskOutputTool.builder()
-			.taskRepository(this.taskRepository)
-			.agentTracer(this.agentTracer)
-			.traceCorrelation(traceCorrelation)
-			.build());
-		return List.copyOf(tools);
+		TaskRepository resolvedRepository;
+		boolean ownsRepository;
+		if (this.taskRepository != null) {
+			resolvedRepository = this.taskRepository;
+			ownsRepository = false;
+		}
+		else if (this.boundedTaskRepositoryConfigurer != null) {
+			BoundedTaskRepository.Builder repoBuilder = BoundedTaskRepository.builder();
+			this.boundedTaskRepositoryConfigurer.accept(repoBuilder);
+			resolvedRepository = repoBuilder.build();
+			ownsRepository = true;
+		}
+		else {
+			resolvedRepository = new DefaultTaskRepository();
+			ownsRepository = true;
+		}
+
+		try {
+			TaskTraceCorrelation traceCorrelation = this.agentTracer != null ? new TaskTraceCorrelation() : null;
+			List<Tool> tools = new ArrayList<>();
+			tools.add(TaskTool.builder()
+				.subAgents(resolved)
+				.taskRepository(resolvedRepository)
+				.agentTracer(this.agentTracer)
+				.traceCorrelation(traceCorrelation)
+				.build());
+			tools.add(TaskOutputTool.builder()
+				.taskRepository(resolvedRepository)
+				.agentTracer(this.agentTracer)
+				.traceCorrelation(traceCorrelation)
+				.build());
+			return new TaskToolManager(tools, resolvedRepository, ownsRepository);
+		}
+		catch (RuntimeException | Error ex) {
+			if (ownsRepository) {
+				resolvedRepository.close();
+			}
+			throw ex;
+		}
 	}
 
 	private Map<String, ReactAgent> resolveSubAgents() {

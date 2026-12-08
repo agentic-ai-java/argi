@@ -25,7 +25,7 @@ import java.util.function.Supplier;
  * launch sub-agents in the background and retrieve results later via TaskOutputTool.
  *
  */
-public interface TaskRepository {
+public interface TaskRepository extends AutoCloseable {
 
 	/**
 	 * Get a background task by its ID.
@@ -83,6 +83,14 @@ public interface TaskRepository {
 	 * @param listener the listener to notify, never null
 	 */
 	default void addLifecycleListener(TaskLifecycleListener listener) {
+	}
+
+	/**
+	 * Release resources owned by this repository. Implementations that do not own
+	 * background resources may retain the default no-op implementation.
+	 */
+	@Override
+	default void close() {
 	}
 
 	/**
