@@ -23,6 +23,8 @@ import io.github.agentic.ai.runtime.execution.PrincipalReference;
 import io.github.agentic.ai.runtime.execution.TenantReference;
 import io.github.agentic.ai.runtime.execution.TrustedExecutionContext;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.net.SocketTimeoutException;
@@ -88,6 +90,18 @@ class ModelRetryControllerTest {
 		assertThat(controller.onFailure(new IOException("temporary")).delay()).contains(Duration.ofMillis(200L));
 		controller.beforeAttempt();
 		assertThat(controller.onFailure(new IOException("temporary")).delay()).contains(Duration.ofMillis(250L));
+	}
+
+	@ParameterizedTest
+	@CsvSource({ "100, 100, 100", "0, 0, 0", "30000, 1000, 2000" })
+	void maxDelayAppliesFromTheFirstRetry(long maxDelay, long expectedFirst, long expectedSecond) {
+		ModelRetryController controller = controller(new RetryPolicy(3, 1000L, maxDelay, 2.0, retryable(), 0L), null, null);
+		IOException failure = new IOException("temporary");
+
+		controller.beforeAttempt();
+		assertThat(controller.onFailure(failure).delay()).contains(Duration.ofMillis(expectedFirst));
+		controller.beforeAttempt();
+		assertThat(controller.onFailure(failure).delay()).contains(Duration.ofMillis(expectedSecond));
 	}
 
 	/** 验证零退避保持为零，不引入额外等待。 */

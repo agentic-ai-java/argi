@@ -68,7 +68,7 @@ public record RetryPolicy(int maxAttempts, long initialDelayMillis, long maxDela
 	 * @return the delay in milliseconds before the next attempt
 	 */
 	public long delayMillisAfter(int attemptsMade) {
-		long delay = initialDelayMillis;
+		long delay = Math.min(initialDelayMillis, maxDelayMillis);
 		for (int attempt = 1; attempt < attemptsMade; attempt++) {
 			delay = Math.min((long) (delay * backoffMultiplier), maxDelayMillis);
 		}
