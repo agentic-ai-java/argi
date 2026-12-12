@@ -204,13 +204,21 @@ public abstract class BaseStore implements Store {
 			Map<String, Object> itemValue = item.getValue();
 			for (Map.Entry<String, Object> filter : filters.entrySet()) {
 				Object itemVal = itemValue.get(filter.getKey());
-				if (!Objects.equals(itemVal, filter.getValue())) {
+				if (!matchesFilterValue(itemVal, filter.getValue())) {
 					return false;
 				}
 			}
 		}
 
 		return true;
+	}
+
+	private static boolean matchesFilterValue(Object actual, Object expected) {
+		if (actual != null && expected != null && actual.getClass() != expected.getClass()
+				&& isIntegralNumber(actual) && isIntegralNumber(expected)) {
+			return toBigInteger(actual).equals(toBigInteger(expected));
+		}
+		return Objects.equals(actual, expected);
 	}
 
 	/**
