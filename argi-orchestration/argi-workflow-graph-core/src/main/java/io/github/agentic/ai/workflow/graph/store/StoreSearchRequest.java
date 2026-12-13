@@ -15,7 +15,9 @@
  */
 package io.github.agentic.ai.workflow.graph.store;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -250,11 +252,19 @@ public class StoreSearchRequest {
 		}
 
 		/**
-		 * Build the StoreSearchRequest.
+		 * Build an independent snapshot of the current search request.
 		 * @return configured search request
 		 */
 		public StoreSearchRequest build() {
-			return request;
+			StoreSearchRequest snapshot = new StoreSearchRequest();
+			snapshot.namespace = new ArrayList<>(request.namespace);
+			snapshot.query = request.query;
+			snapshot.filter = new LinkedHashMap<>(request.filter);
+			snapshot.sortFields = new ArrayList<>(request.sortFields);
+			snapshot.ascending = request.ascending;
+			snapshot.offset = request.offset;
+			snapshot.limit = request.limit;
+			return snapshot;
 		}
 
 	}

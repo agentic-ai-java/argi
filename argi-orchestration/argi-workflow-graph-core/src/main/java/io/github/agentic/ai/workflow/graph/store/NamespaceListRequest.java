@@ -15,6 +15,7 @@
  */
 package io.github.agentic.ai.workflow.graph.store;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -174,11 +175,16 @@ public class NamespaceListRequest {
 		}
 
 		/**
-		 * Build the NamespaceListRequest.
+		 * Build an independent snapshot of the current namespace list request.
 		 * @return configured namespace list request
 		 */
 		public NamespaceListRequest build() {
-			return request;
+			NamespaceListRequest snapshot = new NamespaceListRequest();
+			snapshot.namespace = new ArrayList<>(request.namespace);
+			snapshot.maxDepth = request.maxDepth;
+			snapshot.offset = request.offset;
+			snapshot.limit = request.limit;
+			return snapshot;
 		}
 
 	}
